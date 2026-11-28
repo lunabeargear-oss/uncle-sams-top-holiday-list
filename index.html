@@ -40,14 +40,54 @@
     .card-hover:hover { transform: translateY(-3px); box-shadow: 0 14px 32px -10px rgba(13, 43, 34, 0.14); }
     .fade-in { animation: fadeIn 0.22s ease-out; }
     @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+    /* Festive Luxury Holiday Theme */
+    .holiday-ribbon-bar {
+      background: linear-gradient(90deg, #7F1D1D 0%, #0D2B22 35%, #0D2B22 65%, #7F1D1D 100%);
+    }
+    .holiday-hero-bg {
+      background: radial-gradient(circle at 18% 20%, rgba(185, 28, 28, 0.28) 0%, transparent 45%),
+                  radial-gradient(circle at 82% 18%, rgba(197, 160, 89, 0.22) 0%, transparent 42%),
+                  linear-gradient(135deg, #081F18 0%, #0D2B22 52%, #183A2E 100%);
+    }
+    .twinkle-lights {
+      display: flex; justify-content: space-around; align-items: flex-start;
+      pointer-events: none; position: absolute; top: 0; left: 0; right: 0; z-index: 5; height: 26px; overflow: hidden;
+    }
+    .twinkle-bulb {
+      width: 9px; height: 12px; border-radius: 50% 50% 50% 50% / 40% 40% 60% 60%;
+      margin-top: 4px; animation: bulbTwinkle 2.4s ease-in-out infinite;
+    }
+    .twinkle-bulb.gold { background: #FDE68A; box-shadow: 0 0 12px 3px rgba(253, 230, 138, 0.75); }
+    .twinkle-bulb.red { background: #FCA5A5; box-shadow: 0 0 12px 3px rgba(239, 68, 68, 0.7); animation-delay: 0.7s; }
+    .twinkle-bulb.warm { background: #FFFBEB; box-shadow: 0 0 10px 3px rgba(255, 251, 235, 0.75); animation-delay: 1.3s; }
+    @keyframes bulbTwinkle { 0%, 100% { opacity: 0.45; transform: scale(0.92); } 50% { opacity: 1; transform: scale(1.08); } }
+    .snow-layer {
+      pointer-events: none; position: absolute; inset: 0; overflow: hidden; z-index: 4;
+    }
+    .snowflake {
+      position: absolute; top: -16px; color: rgba(255, 255, 255, 0.72);
+      user-select: none; animation: snowFall linear infinite;
+    }
+    @keyframes snowFall {
+      0% { transform: translateY(-10px) translateX(0px) rotate(0deg); opacity: 0; }
+      10% { opacity: 0.85; }
+      90% { opacity: 0.75; }
+      100% { transform: translateY(520px) translateX(28px) rotate(180deg); opacity: 0; }
+    }
+    body.snow-off .snow-layer { display: none; }
+    .holiday-candy-border {
+      height: 4px;
+      background: repeating-linear-gradient(135deg, #991B1B 0px, #991B1B 12px, #FAF8F4 12px, #FAF8F4 24px, #C5A059 24px, #C5A059 36px, #0D2B22 36px, #0D2B22 48px);
+    }
   </style>
 </head>
 <body class="min-h-screen flex flex-col overflow-x-hidden">
 
   <!-- Announcement Bar (White-Label Customer Facing) -->
-  <div id="announcementBar" class="bg-emeraldDeep text-ivory text-xs sm:text-sm py-2 px-4 text-center border-b border-emeraldMid">
+  <div class="holiday-candy-border"></div>
+  <div id="announcementBar" class="holiday-ribbon-bar text-ivory text-xs sm:text-sm py-2 px-4 text-center border-b border-champagne/40">
     <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
-      <span class="font-medium tracking-wide">Complimentary Express Shipping Over $75</span>
+      <span class="font-medium tracking-wide">🎄 Holiday Countdown: <strong id="xmasCountdown" class="text-champagneLight">27 Days</strong> to Christmas • Free Express Shipping $75+</span>
       <span class="hidden sm:inline text-champagne">•</span>
       <span class="hidden sm:inline text-champagneLight">Unmarked Gift-Ready Packaging</span>
       <span class="hidden md:inline text-champagne">•</span>
@@ -80,6 +120,7 @@
 
       <!-- Right Actions -->
       <div class="flex items-center gap-2 sm:gap-2.5">
+        <button id="toggleSnowBtn" type="button" class="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-semibold bg-stoneSoft text-emeraldDeep hover:bg-champagneLight/50 border border-stone-200 transition" title="Toggle falling snow">❄️ <span id="snowBtnLabel">Snow</span></button>
         <button id="openVipModalBtn" type="button" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-stoneSoft text-emeraldDeep hover:bg-champagneLight/50 border border-stone-200 transition">
           <i data-lucide="sparkles" class="w-3.5 h-3.5 text-champagne"></i>
           <span>15% Off</span>
@@ -1111,7 +1152,7 @@
             <div class="lg:col-span-6 space-y-5 z-10">
               <div class="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-red-800/40 border border-champagne/50 text-champagneLight text-xs font-semibold tracking-wide">
                 <span class="w-2 h-2 rounded-full bg-champagne animate-pulse"></span>
-                <span>${isTop10Mode ? "Uncle Sam's Flagship Top 10" : "Uncle Sam's Top Holiday List • 2026 Edition"}</span>
+                <span>${isTop10Mode ? "🎅 Uncle Sam's Flagship Top 10" : "🎄 Uncle Sam's Official 2026 Holiday Edit"}</span>
               </div>
               <h1 class="font-editorial text-3xl sm:text-5xl font-bold leading-[1.1] tracking-tight">
                 ${isTop10Mode
@@ -2270,6 +2311,21 @@
         }
       });
 
+      const xmasEl = document.getElementById("xmasCountdown");
+      if (xmasEl) {
+        const now = new Date();
+        const xmas = new Date(now.getFullYear(), 11, 25);
+        if (now > xmas) xmas.setFullYear(xmas.getFullYear() + 1);
+        const days = Math.max(0, Math.ceil((xmas - now) / 86400000));
+        xmasEl.textContent = days === 0 ? "Christmas Day!" : days + (days === 1 ? " Day" : " Days");
+      }
+      const snowBtn = document.getElementById("toggleSnowBtn");
+      if (snowBtn) {
+        snowBtn.addEventListener("click", () => {
+          const off = document.body.classList.toggle("snow-off");
+          document.getElementById("snowBtnLabel").textContent = off ? "Snow Off" : "Snow";
+        });
+      }
       renderApp();
     });
 
