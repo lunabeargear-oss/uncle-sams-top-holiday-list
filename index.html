@@ -7,6 +7,7 @@
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://www.paypal.com/sdk/js?client-id=BAAjxw6C9SIIxdhog8SDrjDs3ss389mWwOO4eN41bx2vNGPmgCR2q3DsDNUNkJWsEku0OW7sX9pcd36wbw&currency=USD&enable-funding=venmo,paylater,card&intent=capture"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,600;0,700;1,600&display=swap" rel="stylesheet" />
@@ -2877,6 +2878,125 @@
         clone.addEventListener("click", () => window.startExpressCheckout("Card"));
       }
     });
+
+
+    // =========================================================================
+    // 16. LIVE PAYPAL SMART PAYMENT BUTTONS (PayPal, Venmo, Pay Later, Cards)
+    // =========================================================================
+    const _baseOpenExpress = openExpressCheckoutModal;
+    openExpressCheckoutModal = function(selectedMethod) {
+      _baseOpenExpress(selectedMethod);
+      const method = selectedMethod || window.__SELECTED_PAYMENT__ || "PayPal";
+      if (method === "Zelle") return;
+
+      const form = document.getElementById("expressCheckoutForm");
+      if (!form) return;
+
+      const itemSummary = state.cart.map(c => {
+        const p = getProductById(c.id);
+        return p ? `${c.qty}x ${p.name}` : "";
+      }).filter(Boolean).join(", ").slice(0, 120);
+
+      const submitBtn = form.querySelector('button[type="submit"]');
+      const nameInput = document.getElementById("coName");
+      const addrInput = document.getElementById("coAddress");
+      if (nameInput) nameInput.closest(".grid").classList.add("hidden");
+      if (addrInput) addrInput.closest("div").classList.add("hidden");
+      if (submitBtn) submitBtn.classList.add("hidden");
+
+      const mount = document.createElement("div");
+      mount.className = "space-y-2.5 pt-1";
+      mount.innerHTML = `
+        <div class="text-[11px] font-semibold text-emeraldDeep text-center">🔒 Live Checkout Active — PayPal securely collects your shipping address</div>
+        <div id="paypal-smart-buttons-container" class="min-h-[110px]"></div>
+        <div id="paypal-sdk-status" class="text-[11px] text-center text-stone-500">Loading live PayPal, Venmo &amp; Card buttons...</div>
+      `;
+      form.appendChild(mount);
+
+      const statusEl = document.getElementById("paypal-sdk-status");
+      if (window.paypal && typeof window.paypal.Buttons === "function") {
+        statusEl.textContent = "";
+        window.paypal.Buttons({
+          style: { layout: "vertical", shape: "rect", label: "checkout", height: 42 },
+          createOrder: function(_data, actions) {
+            const t = getCartTotals();
+            const giftNote = (document.getElementById("coNote") && document.getElementById("coNote").value.trim()) || "";
+            const desc = (`Uncle Sam's Holiday List: ${itemSummary}` + (state.giftWrap ? " + Gift Wrap" : "") + (giftNote ? ` | Note: ${giftNote}` : "")).slice(0, 127);
+            return actions.order.create({
+              intent: "CAPTURE",
+              purchase_units: [{
+                description: desc,
+                amount: { currency_code: "USD", value: t.total.toFixed(2) }
+              }],
+              application_context: {
+                brand_name: "Uncle Sam's Top Holiday List",
+                shipping_preference: "GET_FROM_FILE"
+              }
+            });
+          },
+          onApprove: function(_data, actions) {
+            return actions.order.capture().then(function(details) {
+              const t = getCartTotals();
+              const payerName = (details.payer && details.payer.name)
+                ? `${details.payer.name.given_name || ""} ${details.payer.name.surname || ""}`.trim()
+                : "Holiday Shopper";
+              const payerEmail = (details.payer && details.payer.email_address) || "";
+              const pu = (details.purchase_units && details.purchase_units[0]) || {};
+              const addr = (pu.shipping && pu.shipping.address) || {};
+              const shipStr = [addr.address_line_1, addr.admin_area_2, addr.admin_area_1, addr.postal_code].filter(Boolean).join(", ") || "Verified PayPal Address";
+              const orderId = details.id || ("SAM-2026-" + Math.floor(8500 + Math.random() * 1400));
+
+              const orderItems = state.cart.map(c => {
+                const p = getProductById(c.id);
+                return { id: p.id, name: p.name, qty: c.qty, retail: p.retailPrice, cost: p.sourceCost, partner: p.blindShipPartner };
+              });
+              state.orders.unshift({
+                orderId, date: "Just now (Live PayPal)", customerName: payerName, customerEmail: payerEmail,
+                shippingCity: shipStr, items: orderItems, subtotal: t.subtotal, discount: t.discount,
+                giftWrap: state.giftWrap, total: t.total, totalCost: t.totalCost, netProfit: t.netProfit,
+                status: "Paid — Queued for Blind-Ship", sourceChannel: `${method} (Live PayPal)`
+              });
+              state.cart = [];
+              state.giftWrap = false;
+              persistState();
+              renderBag();
+
+              const body = document.getElementById("checkoutBody");
+              body.innerHTML = `
+                <div class="text-center py-4 space-y-4">
+                  <div class="w-14 h-14 mx-auto rounded-full bg-emerald-100 text-emeraldDeep flex items-center justify-center">
+                    <i data-lucide="check-circle-2" class="w-8 h-8"></i>
+                  </div>
+                  <div>
+                    <div class="text-xs uppercase tracking-widest text-champagne font-bold">Payment Complete</div>
+                    <h3 class="font-editorial text-2xl font-bold text-emeraldDeep mt-1">Thank you, ${escapeHtml(payerName)}!</h3>
+                    <p class="text-xs text-stone-600 mt-1">Order <span class="font-mono font-semibold text-ink">${escapeHtml(orderId)}</span> is paid and being prepared in unmarked gift-ready packaging.</p>
+                  </div>
+                  <div class="p-4 rounded-xl bg-stoneSoft text-left text-xs space-y-1.5">
+                    <div class="flex justify-between"><span class="text-stone-500">Receipt sent to</span><span class="font-medium">${escapeHtml(payerEmail)}</span></div>
+                    <div class="flex justify-between"><span class="text-stone-500">Shipping to</span><span class="font-medium truncate max-w-[200px]">${escapeHtml(shipStr)}</span></div>
+                    <div class="flex justify-between font-bold text-emeraldDeep pt-1 border-t border-stone-300"><span>Total Paid</span><span>${fmtMoney(t.total)}</span></div>
+                  </div>
+                  <button id="doneLivePpBtn" type="button" class="w-full py-2.5 rounded-xl bg-emeraldDeep text-ivory text-sm font-semibold hover:bg-emeraldMid transition">Continue Shopping</button>
+                </div>`;
+              if (window.lucide) lucide.createIcons();
+              document.getElementById("doneLivePpBtn").addEventListener("click", () => {
+                document.getElementById("checkoutModal").classList.add("hidden");
+              });
+            });
+          },
+          onError: function() {
+            showToast("Checkout could not complete—please try again or use Zelle.");
+          }
+        }).render("#paypal-smart-buttons-container");
+      } else {
+        statusEl.textContent = "Live PayPal buttons load on your published store URL (demo form shown in preview).";
+        if (nameInput) nameInput.closest(".grid").classList.remove("hidden");
+        if (addrInput) addrInput.closest("div").classList.remove("hidden");
+        if (submitBtn) submitBtn.classList.remove("hidden");
+      }
+    };
+    window.openExpressCheckoutModal = openExpressCheckoutModal;
 
   </script>
 </body>
