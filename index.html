@@ -214,7 +214,7 @@
         </div>
 
         <button id="proceedCheckoutBtn" type="button" class="w-full py-3 rounded-xl bg-emeraldDeep text-ivory font-semibold text-sm hover:bg-emeraldMid transition shadow-sm disabled:opacity-40 disabled:cursor-not-allowed">
-          Continue to Express Checkout
+          Pay with PayPal / Card
         </button>
         <button id="saveCartRemindBtn" type="button" class="w-full py-2 rounded-xl border border-stone-300 text-stone-600 text-xs font-medium hover:border-emeraldDeep hover:text-emeraldDeep transition">
           Save Bag &amp; Email Me a Reminder
@@ -2274,13 +2274,13 @@
     });
 
     window.__OWNER_PIN__ = "";
-    window.__STRIPE_ENABLED__ = false;
+    window.__PAYPAL_ENABLED__ = false;
     async function syncPublicCatalogFromServer() {
       try {
         const res = await fetch("/api/catalog");
         if (!res.ok) return;
         const data = await res.json();
-        window.__STRIPE_ENABLED__ = Boolean(data.stripeEnabled);
+        window.__PAYPAL_ENABLED__ = Boolean(data.paypalEnabled);
         if (Array.isArray(data.products) && data.products.length) {
           const byId = new Map(data.products.map(p => [p.id, p]));
           state.products = state.products.map(p => byId.has(p.id) ? { ...p, ...byId.get(p.id) } : p);
@@ -2292,14 +2292,14 @@
     }
     const _origOpenCheckout = openCheckoutModal;
     openCheckoutModal = function() {
-      if (window.__STRIPE_ENABLED__) {
+      if (window.__PAYPAL_ENABLED__) {
         closeBag();
-        showToast("Redirecting to secure Stripe Checkout...");
-        fetch("/api/checkout/create-session", {
+        showToast("Redirecting to secure PayPal Checkout...");
+        fetch("/api/paypal/create-order", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ cart: state.cart, giftWrap: state.giftWrap, promoCode: state.promoCode, sourceChannel: state.view === "seoPage" ? "SEO Landing Page" : "Top 100 Holiday Page" })
-        }).then(r => r.json()).then(d => d.url ? (window.location.href = d.url) : _origOpenCheckout()).catch(() => _origOpenCheckout());
+        }).then(r => r.json()).then(d => d.approveUrl ? (window.location.href = d.approveUrl) : _origOpenCheckout()).catch(() => _origOpenCheckout());
         return;
       }
       _origOpenCheckout();
