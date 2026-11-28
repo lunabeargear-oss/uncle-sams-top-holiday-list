@@ -725,6 +725,58 @@
         faqs: [
           { q: "What's the best wellness splurge gift?", a: "The Shark CryoGlow LED Face Mask and Hatch Restore 3 Sunrise Sleep Clock are our top-rated wellness upgrades." }
         ]
+      },
+      {
+        id: "seo-white-elephant",
+        slug: "/guides/white-elephant-secret-santa-under-25-2026",
+        title: "White Elephant & Secret Santa Under $25 (2026)",
+        metaTitle: "Best White Elephant & Secret Santa Gifts Under $25 (2026) | Uncle Sam's Top Holiday List",
+        metaDesc: "Crowd-pleasing White Elephant and Secret Santa gifts under $25 everyone fights to steal—hand warmers, gourmet salts, viral tech & beauty minis.",
+        keyword: "white elephant gifts under 25 2026",
+        intro: "Guaranteed to be the most-stolen gifts at any office swap or family White Elephant party—all $25 and under.",
+        filter: { recipient: "All", category: "All", maxPrice: 25 },
+        faqs: [
+          { q: "What are the most popular White Elephant gifts under $25?", a: "Rechargeable Electric Hand Warmers, Laneige Midnight Minis, Jacobsen Sea Salt Slide Tins, and the WeRateDogs 2027 Calendar lead our swap picks." }
+        ]
+      },
+      {
+        id: "seo-luxury-splurge",
+        slug: "/guides/last-minute-luxury-holiday-gifts-2026",
+        title: "Unforgettable Luxury Holiday Splurges ($150+)",
+        metaTitle: "Best Luxury Holiday Gifts 2026 ($150+) | Uncle Sam's Top Holiday List",
+        metaDesc: "Showstopper 2026 luxury gifts: Apple AirPods Max 2, Shark CryoGlow LED Mask, reMarkable Paper Pure, Insta360 Luna Ultra & LEGO Collector Sets.",
+        keyword: "luxury holiday gifts 2026",
+        intro: "Big-moment holiday gifts built to impress the second the ribbon comes off—handpicked flagship tech, spa-grade beauty, and heirloom home upgrades.",
+        filter: { recipient: "All", category: "All", priceTier: "over150" },
+        faqs: [
+          { q: "Do luxury orders include free express shipping?", a: "Yes—every order over $75 automatically qualifies for complimentary tracked express holiday shipping in unmarked gift-ready packaging." }
+        ]
+      },
+      {
+        id: "seo-gourmet-foodie",
+        slug: "/guides/best-gourmet-foodie-holiday-gifts-2026",
+        title: "Best Gourmet, Pantry & Foodie Gifts (2026)",
+        metaTitle: "Best Gourmet & Foodie Holiday Gifts 2026 | Uncle Sam's Top Holiday List",
+        metaDesc: "Small-batch finishing salts, shimmering Vermont maple syrup, Tuscan olive oil, artisan chili crisp & chef pantry gift boxes.",
+        keyword: "gourmet foodie holiday gifts 2026",
+        intro: "Edible luxury for home cooks, bakers, and hosts—featuring Jacobsen Salt Co., Runamok Sparkle Maple Syrup, Olio Piro, and Hei Ma Made.",
+        filter: { recipient: "All", category: "Stocking Stuffers & Gourmet", maxPrice: 999 },
+        faqs: [
+          { q: "Are gourmet food gifts packaged cleanly for hosts?", a: "Yes—every item ships in unmarked gift-ready boxes, and you can add signature ivory-and-gold gift wrap for $6." }
+        ]
+      },
+      {
+        id: "seo-stem-kids",
+        slug: "/guides/best-stem-kids-holiday-gifts-2026",
+        title: "Best STEM, Coding & LEGO Gifts for Kids (2026)",
+        metaTitle: "Best STEM & LEGO Holiday Gifts for Kids 2026 | Uncle Sam's Top Holiday List",
+        metaDesc: "Screen-free coding robots, MAGNA-TILES, GraviTrax marble runs, and 2026 LEGO collector sets vetted for ages 3 through 14.",
+        keyword: "best stem kids holiday gifts 2026",
+        intro: "Smart, hands-on toys that spark curiosity long after December—from Sphero BOLT and Botley 2.0 to MAGNA-TILES and 2026 LEGO releases.",
+        filter: { recipient: "Kids", category: "Kids & Games", maxPrice: 999 },
+        faqs: [
+          { q: "Which STEM gifts require no screen or tablet?", a: "MAGNA-TILES, Botley 2.0 Coding Robot, Ravensburger GraviTrax, and the National Geographic Gemstone Advent Calendar are 100% screen-free." }
+        ]
       }
     ];
 
@@ -2956,6 +3008,7 @@
                 giftWrap: state.giftWrap, total: t.total, totalCost: t.totalCost, netProfit: t.netProfit,
                 status: "Paid — Queued for Blind-Ship", sourceChannel: `${method} (Live PayPal)`
               });
+              fireBlindShipWebhook(state.orders[0]);
               state.cart = [];
               state.giftWrap = false;
               persistState();
@@ -2997,6 +3050,103 @@
       }
     };
     window.openExpressCheckoutModal = openExpressCheckoutModal;
+
+
+    // =========================================================================
+    // 17. AUTOMATED BLIND-SHIP FULFILLMENT WEBHOOK & CSV EXPORT (OWNER OPS)
+    // =========================================================================
+    const BLIND_WEBHOOK_KEY = "uncle_sam_blind_ship_webhook";
+    function getSavedBlindWebhook() {
+      try { return localStorage.getItem(BLIND_WEBHOOK_KEY) || ""; } catch (_) { return ""; }
+    }
+    function setSavedBlindWebhook(url) {
+      try { localStorage.setItem(BLIND_WEBHOOK_KEY, url || ""); } catch (_) {}
+    }
+
+    async function fireBlindShipWebhook(order) {
+      const url = getSavedBlindWebhook();
+      if (!url || !url.startsWith("https://")) return false;
+      try {
+        await fetch(url, {
+          method: "POST",
+          mode: "no-cors",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event: "uncle_sam.blind_ship_order",
+            blankBoxRequired: true,
+            suppressSupplierInvoice: true,
+            storeBrand: "Uncle Sam's Top Holiday List",
+            order
+          })
+        });
+        return true;
+      } catch (_) { return false; }
+    }
+
+    window.saveBlindShipWebhook = function() {
+      const inp = document.getElementById("ownerWebhookUrlInput");
+      if (!inp) return;
+      const val = inp.value.trim();
+      setSavedBlindWebhook(val);
+      showToast(val ? "Blind-ship webhook saved! Paid orders will auto-dispatch." : "Blind-ship webhook cleared.");
+    };
+
+    window.testBlindShipWebhook = async function() {
+      const url = getSavedBlindWebhook();
+      if (!url || !url.startsWith("https://")) {
+        showToast("Enter a valid https:// Zapier, Make, or 3PL webhook URL first.");
+        return;
+      }
+      const sample = state.orders[0] || { orderId: "SAM-TEST-2026", customerName: "Test Order", total: 99.00, items: [] };
+      const ok = await fireBlindShipWebhook(sample);
+      showToast(ok ? "Test blind-ship payload sent to your webhook!" : "Could not reach webhook URL.");
+    };
+
+    window.exportBlindShipCsv = function() {
+      const rows = [["OrderID","Date","Customer","Email","ShipTo","Items","Partners","PaidUSD","SourceCostUSD","NetProfitUSD","Status"]];
+      state.orders.forEach(o => {
+        const itemsStr = (o.items || []).map(i => `${i.qty}x ${i.name}`).join(" | ");
+        const partnersStr = [...new Set((o.items || []).map(i => i.partner))].join(" | ");
+        rows.push([o.orderId, o.date, o.customerName, o.customerEmail, o.shippingCity, itemsStr, partnersStr, o.total.toFixed(2), o.totalCost.toFixed(2), o.netProfit.toFixed(2), o.status]);
+      });
+      const csv = rows.map(r => r.map(v => `"${String(v || "").replace(/"/g, '""')}"`).join(",")).join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "uncle-sam-blind-ship-orders.csv";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast("Exported Blind-Ship Orders CSV!");
+    };
+
+    const _origRenderOwnerOrders = renderOwnerOrders;
+    renderOwnerOrders = function() {
+      _origRenderOwnerOrders();
+      const mount = document.getElementById("ownerTabMount");
+      if (!mount || document.getElementById("blindShipAutomationBar")) return;
+      const bar = document.createElement("div");
+      bar.id = "blindShipAutomationBar";
+      bar.className = "mb-5 bg-white rounded-2xl border border-stone-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3";
+      bar.innerHTML = `
+        <div class="space-y-0.5">
+          <div class="text-xs font-bold text-emeraldDeep">⚡ Automated Blind-Ship Fulfillment Webhook (Zapier / Make / 3PL)</div>
+          <p class="text-[11px] text-stone-500">Paste your Zapier, Make, CJdropshipping, or Zendrop webhook URL—paid orders auto-dispatch with <code>blankBoxRequired: true</code>.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input id="ownerWebhookUrlInput" type="url" value="${escapeHtml(getSavedBlindWebhook())}" placeholder="https://hooks.zapier.com/hooks/catch/..." class="px-3 py-1.5 rounded-lg border border-stone-300 text-xs min-w-[240px] focus:outline-none focus:border-emeraldDeep" />
+          <button type="button" onclick="saveBlindShipWebhook()" class="px-3 py-1.5 rounded-lg bg-emeraldDeep text-ivory text-xs font-semibold hover:bg-emeraldMid">Save</button>
+          <button type="button" onclick="testBlindShipWebhook()" class="px-3 py-1.5 rounded-lg border border-stone-300 text-stone-700 text-xs font-semibold hover:border-emeraldDeep">Test</button>
+          <button type="button" onclick="exportBlindShipCsv()" class="px-3 py-1.5 rounded-lg bg-champagne text-emeraldDeep text-xs font-bold hover:bg-champagneLight">Export CSV</button>
+        </div>`;
+      mount.prepend(bar);
+    };
+
+    const _origDispatchOrder = window.dispatchBlindShipOrder;
+    window.dispatchBlindShipOrder = async function(idx) {
+      if (state.orders[idx]) await fireBlindShipWebhook(state.orders[idx]);
+      _origDispatchOrder(idx);
+    };
 
   </script>
 </body>
