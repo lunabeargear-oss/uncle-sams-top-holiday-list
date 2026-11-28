@@ -240,6 +240,58 @@ const RAW_CATALOG = [
         faqs: [
           { q: "What's the best wellness splurge gift?", a: "The Shark CryoGlow LED Face Mask and Hatch Restore 3 Sunrise Sleep Clock are our top-rated wellness upgrades." }
         ]
+      },
+      {
+        id: "seo-white-elephant",
+        slug: "/guides/white-elephant-secret-santa-under-25-2026",
+        title: "White Elephant & Secret Santa Under $25 (2026)",
+        metaTitle: "Best White Elephant & Secret Santa Gifts Under $25 (2026) | Uncle Sam's Top Holiday List",
+        metaDesc: "Crowd-pleasing White Elephant and Secret Santa gifts under $25 everyone fights to steal—hand warmers, gourmet salts, viral tech & beauty minis.",
+        keyword: "white elephant gifts under 25 2026",
+        intro: "Guaranteed to be the most-stolen gifts at any office swap or family White Elephant party—all $25 and under.",
+        filter: { recipient: "All", category: "All", maxPrice: 25 },
+        faqs: [
+          { q: "What are the most popular White Elephant gifts under $25?", a: "Rechargeable Electric Hand Warmers, Laneige Midnight Minis, Jacobsen Sea Salt Slide Tins, and the WeRateDogs 2027 Calendar lead our swap picks." }
+        ]
+      },
+      {
+        id: "seo-luxury-splurge",
+        slug: "/guides/last-minute-luxury-holiday-gifts-2026",
+        title: "Unforgettable Luxury Holiday Splurges ($150+)",
+        metaTitle: "Best Luxury Holiday Gifts 2026 ($150+) | Uncle Sam's Top Holiday List",
+        metaDesc: "Showstopper 2026 luxury gifts: Apple AirPods Max 2, Shark CryoGlow LED Mask, reMarkable Paper Pure, Insta360 Luna Ultra & LEGO Collector Sets.",
+        keyword: "luxury holiday gifts 2026",
+        intro: "Big-moment holiday gifts built to impress the second the ribbon comes off—handpicked flagship tech, spa-grade beauty, and heirloom home upgrades.",
+        filter: { recipient: "All", category: "All", priceTier: "over150" },
+        faqs: [
+          { q: "Do luxury orders include free express shipping?", a: "Yes—every order over $75 automatically qualifies for complimentary tracked express holiday shipping in unmarked gift-ready packaging." }
+        ]
+      },
+      {
+        id: "seo-gourmet-foodie",
+        slug: "/guides/best-gourmet-foodie-holiday-gifts-2026",
+        title: "Best Gourmet, Pantry & Foodie Gifts (2026)",
+        metaTitle: "Best Gourmet & Foodie Holiday Gifts 2026 | Uncle Sam's Top Holiday List",
+        metaDesc: "Small-batch finishing salts, shimmering Vermont maple syrup, Tuscan olive oil, artisan chili crisp & chef pantry gift boxes.",
+        keyword: "gourmet foodie holiday gifts 2026",
+        intro: "Edible luxury for home cooks, bakers, and hosts—featuring Jacobsen Salt Co., Runamok Sparkle Maple Syrup, Olio Piro, and Hei Ma Made.",
+        filter: { recipient: "All", category: "Stocking Stuffers & Gourmet", maxPrice: 999 },
+        faqs: [
+          { q: "Are gourmet food gifts packaged cleanly for hosts?", a: "Yes—every item ships in unmarked gift-ready boxes, and you can add signature ivory-and-gold gift wrap for $6." }
+        ]
+      },
+      {
+        id: "seo-stem-kids",
+        slug: "/guides/best-stem-kids-holiday-gifts-2026",
+        title: "Best STEM, Coding & LEGO Gifts for Kids (2026)",
+        metaTitle: "Best STEM & LEGO Holiday Gifts for Kids 2026 | Uncle Sam's Top Holiday List",
+        metaDesc: "Screen-free coding robots, MAGNA-TILES, GraviTrax marble runs, and 2026 LEGO collector sets vetted for ages 3 through 14.",
+        keyword: "best stem kids holiday gifts 2026",
+        intro: "Smart, hands-on toys that spark curiosity long after December—from Sphero BOLT and Botley 2.0 to MAGNA-TILES and 2026 LEGO releases.",
+        filter: { recipient: "Kids", category: "Kids & Games", maxPrice: 999 },
+        faqs: [
+          { q: "Which STEM gifts require no screen or tablet?", a: "MAGNA-TILES, Botley 2.0 Coding Robot, Ravensburger GraviTrax, and the National Geographic Gemstone Advent Calendar are 100% screen-free." }
+        ]
       }
     ];
 
@@ -337,6 +389,7 @@ function filterProducts(products, filter) {
   if (filter.recipient && filter.recipient !== "All") list = list.filter(p => p.recipients.includes(filter.recipient));
   if (filter.category && filter.category !== "All") list = list.filter(p => p.category === filter.category);
   if (filter.maxPrice) list = list.filter(p => p.retailPrice <= filter.maxPrice);
+  if (filter.priceTier === "over150") list = list.filter(p => p.retailPrice > 150);
   return list.sort((a, b) => a.rank - b.rank);
 }
 
