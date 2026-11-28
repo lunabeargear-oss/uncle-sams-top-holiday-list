@@ -1,6 +1,7 @@
 const express = require("express");
 const fs = require("fs");
 const path = require("path");
+
 const RAW_CATALOG = [
       // --- WORLD'S TOP 10 FLAGSHIP ANCHORS (#1 - #10) ---
       [1, "Apple AirTag (2nd Gen) 4-Pack", "Precision-finding trackers for keys, luggage & bags", "Tech & Gadgets", ["Friends","Family","Adults"], 99.00, 64.00, "Blind-Ship Tech Direct", 4.9, 1840, "World's Top 10", "tech"],
@@ -242,29 +243,26 @@ const RAW_CATALOG = [
       }
     ];
 
-
-
-
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const OWNER_PIN = String(process.env.OWNER_PIN || "2026");
 const SITE_URL = (process.env.SITE_URL || `http://localhost:${PORT}`).replace(/\/+$/, "");
-const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
-const STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET || "";
-const RESEND_API_KEY = process.env.RESEND_API_KEY || "";
-const RESEND_FROM_EMAIL = process.env.RESEND_FROM_EMAIL || "SAM Curated Gifting <orders@sampassiveincome.com>";
-const BLIND_SHIP_WEBHOOK_URL = process.env.BLIND_SHIP_WEBHOOK_URL || "";
+const PAYPAL_CLIENT_ID = (process.env.PAYPAL_CLIENT_ID || "").trim();
+const PAYPAL_CLIENT_SECRET = (process.env.PAYPAL_CLIENT_SECRET || "").trim();
+const PAYPAL_ENV = (process.env.PAYPAL_ENV || "live").toLowerCase();
+const PAYPAL_API_BASE = PAYPAL_ENV === "sandbox" ? "https://api-m.sandbox.paypal.com" : "https://api-m.paypal.com";
+const PAYPAL_ENABLED = Boolean(PAYPAL_CLIENT_ID && PAYPAL_CLIENT_SECRET && !PAYPAL_CLIENT_ID.includes("replace_me"));
+const RESEND_API_KEY = (process.env.RESEND_API_KEY || "").trim();
+const RESEND_FROM_EMAIL = process.env.RESEND_FROM_EMAIL || "Uncle Sam's Top Holiday List <orders@unclesamstopholidaylist.com>";
+const BLIND_SHIP_WEBHOOK_URL = (process.env.BLIND_SHIP_WEBHOOK_URL || "").trim();
 
-let stripe = null;
-if (STRIPE_SECRET_KEY && !STRIPE_SECRET_KEY.includes("replace_me")) {
-  const Stripe = require("stripe");
-  stripe = new Stripe(STRIPE_SECRET_KEY);
-}
+app.use(express.json({ limit: "1mb" }));
 
 // =============================================================================
-// 1. PERSISTENT JSON STORE (data/store.json)
+// 1. PERSISTENT JSON STORE & PENDING PAYPAL ORDER MAP
 // =============================================================================
 const STORE_PATH = path.join(__dirname, "store.json");
+const pendingPayPalOrders = new Map();
 
 function createSeedStore() {
   return {
@@ -288,7 +286,7 @@ function createSeedStore() {
         totalCost: 89.50,
         netProfit: 60.50,
         status: "Dispatched (Blank Box)",
-        sourceChannel: "Top 100 Holiday Page"
+        sourceChannel: "PayPal Checkout"
       }
     ],
     subscribers: [
@@ -311,11 +309,9 @@ function createSeedStore() {
 
 function loadStore() {
   try {
-    if (fs.existsSync(STORE_PATH)) {
-      return JSON.parse(fs.readFileSync(STORE_PATH, "utf8"));
-    }
+    if (fs.existsSync(STORE_PATH)) return JSON.parse(fs.readFileSync(STORE_PATH, "utf8"));
   } catch (err) {
-    console.error("Failed to read store.json, re-seeding:", err.message);
+    console.error("store.json read error:", err.message);
   }
   const seed = createSeedStore();
   saveStore(seed);
@@ -323,163 +319,73 @@ function loadStore() {
 }
 
 function saveStore(data) {
-  try {
-    fs.writeFileSync(STORE_PATH, JSON.stringify(data, null, 2));
-  } catch (err) {
-    console.error("Failed to save store.json:", err.message);
-  }
+  try { fs.writeFileSync(STORE_PATH, JSON.stringify(data, null, 2)); } catch (err) { console.error("store.json write error:", err.message); }
 }
 
 let store = loadStore();
 
-// Strict White-Label Sanitizer: NEVER expose sourceCost or blindShipPartner publicly
 function sanitizeProductForPublic(p) {
   return {
-    id: p.id,
-    rank: p.rank,
-    isTop10: p.isTop10,
-    name: p.name,
-    tagline: p.tagline,
-    category: p.category,
-    recipients: p.recipients,
-    retailPrice: p.retailPrice,
-    rating: p.rating,
-    reviewCount: p.reviewCount,
-    badge: p.badge,
-    imageKey: p.imageKey
+    id: p.id, rank: p.rank, isTop10: p.isTop10, name: p.name, tagline: p.tagline,
+    category: p.category, recipients: p.recipients, retailPrice: p.retailPrice,
+    rating: p.rating, reviewCount: p.reviewCount, badge: p.badge, imageKey: p.imageKey
   };
 }
 
 function filterProducts(products, filter) {
   let list = [...products];
-  if (filter.recipient && filter.recipient !== "All") {
-    list = list.filter(p => p.recipients.includes(filter.recipient));
-  }
-  if (filter.category && filter.category !== "All") {
-    list = list.filter(p => p.category === filter.category);
-  }
-  if (filter.maxPrice) {
-    list = list.filter(p => p.retailPrice <= filter.maxPrice);
-  }
+  if (filter.recipient && filter.recipient !== "All") list = list.filter(p => p.recipients.includes(filter.recipient));
+  if (filter.category && filter.category !== "All") list = list.filter(p => p.category === filter.category);
+  if (filter.maxPrice) list = list.filter(p => p.retailPrice <= filter.maxPrice);
   return list.sort((a, b) => a.rank - b.rank);
 }
 
-// Optional Resend Email Sender
+async function getPayPalAccessToken() {
+  const auth = Buffer.from(`${PAYPAL_CLIENT_ID}:${PAYPAL_CLIENT_SECRET}`).toString("base64");
+  const res = await fetch(`${PAYPAL_API_BASE}/v1/oauth2/token`, {
+    method: "POST",
+    headers: { Authorization: `Basic ${auth}`, "Content-Type": "application/x-www-form-urlencoded" },
+    body: "grant_type=client_credentials"
+  });
+  if (!res.ok) throw new Error(`PayPal auth failed (${res.status})`);
+  const data = await res.json();
+  return data.access_token;
+}
+
 async function sendEmail({ to, subject, html }) {
-  if (!RESEND_API_KEY || RESEND_API_KEY.includes("replace_me")) {
-    return { sent: false, mode: "logged_only" };
-  }
+  if (!RESEND_API_KEY || RESEND_API_KEY.includes("replace_me")) return { sent: false, mode: "logged_only" };
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${RESEND_API_KEY}`,
-        "Content-Type": "application/json"
-      },
+      headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
       body: JSON.stringify({ from: RESEND_FROM_EMAIL, to, subject, html })
     });
     return { sent: res.ok, status: res.status };
-  } catch (err) {
-    console.error("Email send error:", err.message);
-    return { sent: false, error: err.message };
-  }
+  } catch (err) { return { sent: false, error: err.message }; }
 }
 
-// Optional Blind-Ship Fulfillment Webhook
 async function notifyBlindShipPartner(order) {
   if (!BLIND_SHIP_WEBHOOK_URL) return { dispatched: false, mode: "manual_queue" };
   try {
     const res = await fetch(BLIND_SHIP_WEBHOOK_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        event: "blind_ship.order_ready",
-        blankBoxRequired: true,
-        suppressSupplierInvoice: true,
-        order
-      })
+      body: JSON.stringify({ event: "blind_ship.order_ready", blankBoxRequired: true, suppressSupplierInvoice: true, order })
     });
     return { dispatched: res.ok, status: res.status };
-  } catch (err) {
-    console.error("Blind-ship webhook error:", err.message);
-    return { dispatched: false, error: err.message };
-  }
+  } catch (err) { return { dispatched: false, error: err.message }; }
 }
 
 // =============================================================================
-// 2. STRIPE WEBHOOK (must come BEFORE express.json())
-// =============================================================================
-app.post("/api/webhooks/stripe", express.raw({ type: "application/json" }), async (req, res) => {
-  if (!stripe) return res.status(200).json({ received: true, mode: "stripe_not_configured" });
-
-  let event;
-  try {
-    if (STRIPE_WEBHOOK_SECRET && !STRIPE_WEBHOOK_SECRET.includes("replace_me")) {
-      const sig = req.headers["stripe-signature"];
-      event = stripe.webhooks.constructEvent(req.body, sig, STRIPE_WEBHOOK_SECRET);
-    } else {
-      event = JSON.parse(req.body.toString("utf8"));
-    }
-  } catch (err) {
-    console.error("Stripe webhook verification failed:", err.message);
-    return res.status(400).send(`Webhook Error: ${err.message}`);
-  }
-
-  if (event.type === "checkout.session.completed") {
-    const session = event.data.object;
-    const meta = session.metadata || {};
-    let parsedCart = [];
-    try { parsedCart = JSON.parse(meta.cartJson || "[]"); } catch (_) {}
-
-    const orderItems = parsedCart.map(c => {
-      const p = store.products.find(x => x.id === Number(c.id));
-      if (!p) return null;
-      return { id: p.id, name: p.name, qty: Number(c.qty || 1), retail: p.retailPrice, cost: p.sourceCost, partner: p.blindShipPartner };
-    }).filter(Boolean);
-
-    const total = (session.amount_total || 0) / 100;
-    const totalCost = orderItems.reduce((s, it) => s + it.cost * it.qty, 0);
-    const giftWrap = meta.giftWrap === "true";
-    const netProfit = Math.max(0, total - totalCost - (giftWrap ? 2 : 0));
-
-    const order = {
-      orderId: "SAM-2026-" + Math.floor(8500 + Math.random() * 1400),
-      stripeSessionId: session.id,
-      date: new Date().toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }),
-      customerName: (session.customer_details && session.customer_details.name) || "Holiday Shopper",
-      customerEmail: (session.customer_details && session.customer_details.email) || "",
-      shippingCity: (session.shipping_details && session.shipping_details.address && `${session.shipping_details.address.city || ""}, ${session.shipping_details.address.state || ""}`) || "Verified Stripe Address",
-      items: orderItems,
-      subtotal: orderItems.reduce((s, it) => s + it.retail * it.qty, 0),
-      discount: Number(meta.discount || 0),
-      giftWrap,
-      total,
-      totalCost,
-      netProfit,
-      status: "Queued for Blind-Ship",
-      sourceChannel: meta.sourceChannel || "Stripe Live Checkout"
-    };
-
-    store.orders.unshift(order);
-    saveStore(store);
-    await notifyBlindShipPartner(order);
-  }
-
-  res.json({ received: true });
-});
-
-app.use(express.json({ limit: "1mb" }));
-app.use("/assets", express.static(path.join(__dirname, "public", "assets"), { maxAge: "7d" }));
-
-// =============================================================================
-// 3. PUBLIC STOREFRONT API (STRICT WHITE-LABEL)
+// 2. PUBLIC STOREFRONT & PAYPAL CHECKOUT API (STRICT WHITE-LABEL)
 // =============================================================================
 app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
-    service: "sam-passive-income-storefront",
-    stripeConfigured: Boolean(stripe),
-    resendConfigured: Boolean(RESEND_API_KEY && !RESEND_API_KEY.includes("replace_me")),
+    service: "uncle-sams-top-holiday-list",
+    paymentProvider: "paypal",
+    paypalConfigured: PAYPAL_ENABLED,
+    paypalEnv: PAYPAL_ENV,
     productCount: store.products.length,
     seoPageCount: store.seoPages.length
   });
@@ -487,7 +393,7 @@ app.get("/api/health", (_req, res) => {
 
 app.get("/api/catalog", (_req, res) => {
   res.json({
-    stripeEnabled: Boolean(stripe),
+    paypalEnabled: PAYPAL_ENABLED,
     products: store.products.map(sanitizeProductForPublic),
     seoPages: store.seoPages
   });
@@ -497,206 +403,173 @@ app.post("/api/leads", async (req, res) => {
   const email = String((req.body && req.body.email) || "").trim();
   const interest = String((req.body && req.body.interest) || "Top 100 Holiday Page").trim();
   if (!email || !email.includes("@")) return res.status(400).json({ error: "Valid email required" });
-
-  const lead = {
-    email,
-    interest,
-    code: "HOLIDAY15",
-    date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
-    status: "Welcome Sent"
-  };
+  const lead = { email, interest, code: "HOLIDAY15", date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }), status: "Welcome Sent" };
   store.subscribers.unshift(lead);
   saveStore(store);
-
-  await sendEmail({
-    to: email,
-    subject: "Your 15% Off Holiday Pass is inside (HOLIDAY15)",
-    html: `<p>Welcome to <strong>SAM Holiday Edit 2026</strong>.</p><p>Use code <strong>HOLIDAY15</strong> at checkout for 15% off your order, plus complimentary express shipping over $75.</p>`
-  });
-
+  await sendEmail({ to: email, subject: "Your 15% Off Holiday Pass is inside (HOLIDAY15)", html: `<p>Welcome to <strong>Uncle Sam's Top Holiday List</strong>.</p><p>Use code <strong>HOLIDAY15</strong> at checkout for 15% off your order.</p>` });
   res.json({ ok: true, code: "HOLIDAY15", lead });
 });
 
 app.post("/api/abandoned-carts", async (req, res) => {
   const email = String((req.body && req.body.email) || "").trim();
   const cart = Array.isArray(req.body && req.body.cart) ? req.body.cart : [];
-  if (!email || !email.includes("@") || cart.length === 0) {
-    return res.status(400).json({ error: "Valid email and non-empty cart required" });
-  }
-
+  if (!email || !email.includes("@") || cart.length === 0) return res.status(400).json({ error: "Valid email and cart required" });
   const items = cart.map(c => {
     const p = store.products.find(x => x.id === Number(c.id));
-    if (!p) return null;
-    return { id: p.id, name: p.name, qty: Number(c.qty || 1), retail: p.retailPrice, cost: p.sourceCost, partner: p.blindShipPartner };
+    return p ? { id: p.id, name: p.name, qty: Number(c.qty || 1), retail: p.retailPrice, cost: p.sourceCost, partner: p.blindShipPartner } : null;
   }).filter(Boolean);
-
   const cartValue = items.reduce((s, it) => s + it.retail * it.qty, 0);
   const totalCost = items.reduce((s, it) => s + it.cost * it.qty, 0);
-  const entry = {
-    id: "AB-" + Math.floor(910 + Math.random() * 89),
-    email,
-    date: "Just now",
-    items,
-    cartValue,
-    estProfit: Math.max(0, cartValue - totalCost),
-    step: "Step 1 Queued (1hr Reminder)",
-    recovered: false
-  };
+  const entry = { id: "AB-" + Math.floor(910 + Math.random() * 89), email, date: "Just now", items, cartValue, estProfit: Math.max(0, cartValue - totalCost), step: "Step 1 Queued (1hr Reminder)", recovered: false };
   store.abandonedCarts.unshift(entry);
   saveStore(store);
-
-  await sendEmail({
-    to: email,
-    subject: "We saved your holiday gift bag",
-    html: `<p>Your curated items are still waiting for you. Return to <a href="${SITE_URL}">${SITE_URL}</a> to complete your holiday order in time for Dec 24 delivery.</p>`
-  });
-
   res.json({ ok: true, id: entry.id });
 });
 
-// Live Stripe Checkout Session Creation (with graceful demo fallback when keys not yet set)
-app.post("/api/checkout/create-session", async (req, res) => {
-  const { cart = [], giftWrap = false, promoCode = null, customerName = "", customerEmail = "", shippingAddress = "", giftNote = "", sourceChannel = "Top 100 Holiday Page" } = req.body || {};
-  if (!Array.isArray(cart) || cart.length === 0) {
-    return res.status(400).json({ error: "Cart is empty" });
-  }
+app.post("/api/paypal/create-order", async (req, res) => {
+  const { cart = [], giftWrap = false, promoCode = null, customerName = "", customerEmail = "", shippingAddress = "", sourceChannel = "Top 100 Holiday Page" } = req.body || {};
+  if (!Array.isArray(cart) || cart.length === 0) return res.status(400).json({ error: "Cart is empty" });
 
   const resolved = cart.map(c => {
     const p = store.products.find(x => x.id === Number(c.id));
-    if (!p) return null;
-    return { product: p, qty: Math.max(1, Number(c.qty || 1)) };
+    return p ? { product: p, qty: Math.max(1, Number(c.qty || 1)) } : null;
   }).filter(Boolean);
-
   if (resolved.length === 0) return res.status(400).json({ error: "No valid items in cart" });
 
-  const subtotal = resolved.reduce((s, r) => s + r.product.retailPrice * r.qty, 0);
+  const subtotal = +(resolved.reduce((s, r) => s + r.product.retailPrice * r.qty, 0)).toFixed(2);
   let discountRate = 0;
   if (promoCode === "HOLIDAY15" || promoCode === "NICE15") discountRate = 0.15;
   else if (promoCode === "COMEBACK10" || promoCode === "NAUGHTY10") discountRate = 0.10;
   const discount = +(subtotal * discountRate).toFixed(2);
   const wrapFee = giftWrap ? 6.00 : 0;
   const shipping = (subtotal - discount) >= 75 ? 0 : 7.95;
+  const total = Math.max(0.5, +(subtotal - discount + wrapFee + shipping).toFixed(2));
+  const totalCost = +(resolved.reduce((s, r) => s + r.product.sourceCost * r.qty, 0)).toFixed(2);
 
-  // LIVE STRIPE CHECKOUT MODE
-  if (stripe) {
+  // LIVE PAYPAL CHECKOUT MODE
+  if (PAYPAL_ENABLED) {
     try {
-      const lineItems = resolved.map(r => {
-        const unitPrice = +(r.product.retailPrice * (1 - discountRate)).toFixed(2);
-        return {
-          price_data: {
-            currency: "usd",
-            product_data: {
-              name: r.product.name,
-              description: r.product.tagline,
-              images: [`${SITE_URL}/assets/products/p${r.product.id}.jpg`]
-            },
-            unit_amount: Math.max(50, Math.round(unitPrice * 100))
-          },
-          quantity: r.qty
-        };
-      });
+      const token = await getPayPalAccessToken();
+      const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
+      const baseUrl = process.env.SITE_URL ? SITE_URL : `${proto}://${req.get("host")}`;
 
-      if (giftWrap) {
-        lineItems.push({
-          price_data: {
-            currency: "usd",
-            product_data: { name: "Signature Holiday Gift Wrap & Satin Ribbon" },
-            unit_amount: 600
-          },
-          quantity: 1
-        });
+      const ppRes = await fetch(`${PAYPAL_API_BASE}/v2/checkout/orders`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          intent: "CAPTURE",
+          purchase_units: [{
+            description: `Uncle Sam's Top Holiday List (${resolved.length} item${resolved.length > 1 ? "s" : ""})`,
+            amount: { currency_code: "USD", value: total.toFixed(2) }
+          }],
+          application_context: {
+            brand_name: "Uncle Sam's Top Holiday List",
+            landing_page: "BILLING",
+            user_action: "PAY_NOW",
+            shipping_preference: "GET_FROM_FILE",
+            return_url: `${baseUrl}/api/paypal/capture-return`,
+            cancel_url: `${baseUrl}/?checkout=cancelled`
+          }
+        })
+      });
+      const ppData = await ppRes.json();
+      const approveLink = (ppData.links || []).find(l => l.rel === "approve");
+      if (!ppRes.ok || !approveLink) {
+        console.error("PayPal create-order error:", ppData);
+        return res.status(500).json({ error: "Could not initialize PayPal Checkout" });
       }
 
-      if (shipping > 0) {
-        lineItems.push({
-          price_data: {
-            currency: "usd",
-            product_data: { name: "Tracked Holiday Express Shipping" },
-            unit_amount: Math.round(shipping * 100)
-          },
-          quantity: 1
-        });
-      }
-
-      const session = await stripe.checkout.sessions.create({
-        mode: "payment",
-        payment_method_types: ["card"],
-        shipping_address_collection: { allowed_countries: ["US", "CA"] },
-        customer_email: customerEmail || undefined,
-        line_items: lineItems,
-        metadata: {
-          giftWrap: String(Boolean(giftWrap)),
-          promoCode: String(promoCode || ""),
-          discount: String(discount),
-          giftNote: String(giftNote || "").slice(0, 400),
-          sourceChannel: String(sourceChannel),
-          cartJson: JSON.stringify(resolved.map(r => ({ id: r.product.id, qty: r.qty })))
-        },
-        success_url: `${SITE_URL}/?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${SITE_URL}/?checkout=cancelled`
+      pendingPayPalOrders.set(ppData.id, {
+        items: resolved.map(r => ({ id: r.product.id, name: r.product.name, qty: r.qty, retail: r.product.retailPrice, cost: r.product.sourceCost, partner: r.product.blindShipPartner })),
+        subtotal, discount, giftWrap, total, totalCost, sourceChannel
       });
 
-      return res.json({ mode: "stripe", url: session.url, sessionId: session.id });
+      return res.json({ mode: "paypal", paypalOrderId: ppData.id, approveUrl: approveLink.href });
     } catch (err) {
-      console.error("Stripe session creation error:", err.message);
-      return res.status(500).json({ error: "Could not start Stripe Checkout: " + err.message });
+      console.error("PayPal error:", err.message);
+      return res.status(500).json({ error: "PayPal Checkout error: " + err.message });
     }
   }
 
-  // BUILT-IN TEST CHECKOUT MODE (before STRIPE_SECRET_KEY is added in Render)
+  // BUILT-IN TEST CHECKOUT MODE (before PAYPAL_CLIENT_ID & PAYPAL_CLIENT_SECRET are set in Render)
   const orderId = "SAM-2026-" + Math.floor(8500 + Math.random() * 1400);
-  const total = Math.max(0, +(subtotal - discount + wrapFee + shipping).toFixed(2));
-  const totalCost = resolved.reduce((s, r) => s + r.product.sourceCost * r.qty, 0);
   const netProfit = Math.max(0, +(total - totalCost - (giftWrap ? 2 : 0)).toFixed(2));
-
   const order = {
-    orderId,
-    date: "Just now",
-    customerName: customerName || "Holiday Shopper",
-    customerEmail: customerEmail || "guest@example.com",
-    shippingCity: shippingAddress || "US Shipping Address",
-    items: resolved.map(r => ({
-      id: r.product.id,
-      name: r.product.name,
-      qty: r.qty,
-      retail: r.product.retailPrice,
-      cost: r.product.sourceCost,
-      partner: r.product.blindShipPartner
-    })),
-    subtotal,
-    discount,
-    giftWrap,
-    total,
-    totalCost,
-    netProfit,
-    status: "Queued for Blind-Ship",
-    sourceChannel
+    orderId, date: "Just now", customerName: customerName || "Holiday Shopper",
+    customerEmail: customerEmail || "guest@example.com", shippingCity: shippingAddress || "US Shipping Address",
+    items: resolved.map(r => ({ id: r.product.id, name: r.product.name, qty: r.qty, retail: r.product.retailPrice, cost: r.product.sourceCost, partner: r.product.blindShipPartner })),
+    subtotal, discount, giftWrap, total, totalCost, netProfit, status: "Queued for Blind-Ship", sourceChannel
   };
-
   store.orders.unshift(order);
   saveStore(store);
+  return res.json({ mode: "demo", orderId, total });
+});
 
-  return res.json({
-    mode: "demo",
-    orderId,
-    total
-  });
+app.get("/api/paypal/capture-return", async (req, res) => {
+  const ppOrderId = String(req.query.token || "");
+  if (!PAYPAL_ENABLED || !ppOrderId) return res.redirect("/?checkout=cancelled");
+
+  try {
+    const token = await getPayPalAccessToken();
+    const capRes = await fetch(`${PAYPAL_API_BASE}/v2/checkout/orders/${encodeURIComponent(ppOrderId)}/capture`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }
+    });
+    const capData = await capRes.json();
+    if (!capRes.ok) {
+      console.error("PayPal capture failed:", capData);
+      return res.redirect("/?checkout=cancelled");
+    }
+
+    const pending = pendingPayPalOrders.get(ppOrderId) || { items: [], subtotal: 0, discount: 0, giftWrap: false, total: 0, totalCost: 0, sourceChannel: "PayPal Checkout" };
+    pendingPayPalOrders.delete(ppOrderId);
+
+    const payer = capData.payer || {};
+    const pu = (capData.purchase_units && capData.purchase_units[0]) || {};
+    const shipAddr = (pu.shipping && pu.shipping.address) || {};
+    const captureAmt = pu.payments && pu.payments.captures && pu.payments.captures[0] ? Number(pu.payments.captures[0].amount.value) : pending.total;
+    const orderId = "SAM-2026-" + Math.floor(8500 + Math.random() * 1400);
+
+    const order = {
+      orderId,
+      paypalOrderId: ppOrderId,
+      date: new Date().toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }),
+      customerName: ((payer.name && `${payer.name.given_name || ""} ${payer.name.surname || ""}`.trim()) || "PayPal Shopper"),
+      customerEmail: payer.email_address || "",
+      shippingCity: [shipAddr.address_line_1, shipAddr.admin_area_2, shipAddr.admin_area_1, shipAddr.postal_code].filter(Boolean).join(", ") || "Verified PayPal Address",
+      items: pending.items,
+      subtotal: pending.subtotal || captureAmt,
+      discount: pending.discount || 0,
+      giftWrap: pending.giftWrap,
+      total: captureAmt,
+      totalCost: pending.totalCost,
+      netProfit: Math.max(0, +(captureAmt - pending.totalCost - (pending.giftWrap ? 2 : 0)).toFixed(2)),
+      status: "Queued for Blind-Ship",
+      sourceChannel: "PayPal Live Checkout"
+    };
+
+    store.orders.unshift(order);
+    saveStore(store);
+    await notifyBlindShipPartner(order);
+    return res.redirect(`/?checkout=success&orderId=${encodeURIComponent(orderId)}`);
+  } catch (err) {
+    console.error("PayPal capture-return error:", err.message);
+    return res.redirect("/?checkout=cancelled");
+  }
 });
 
 // =============================================================================
-// 4. PRIVATE OWNER OPERATIONS API (PIN-GATED)
+// 3. PRIVATE OWNER OPERATIONS API (PIN-GATED)
 // =============================================================================
 function requireOwnerPin(req, res, next) {
-  const pin = String(req.headers["x-owner-pin"] || "");
-  if (pin !== OWNER_PIN) return res.status(401).json({ error: "Invalid Owner PIN" });
+  if (String(req.headers["x-owner-pin"] || "") !== OWNER_PIN) return res.status(401).json({ error: "Invalid Owner PIN" });
   next();
 }
 
 app.get("/api/owner/overview", requireOwnerPin, (_req, res) => {
   res.json({
-    stripeConfigured: Boolean(stripe),
-    resendConfigured: Boolean(RESEND_API_KEY && !RESEND_API_KEY.includes("replace_me")),
-    blindShipWebhookConfigured: Boolean(BLIND_SHIP_WEBHOOK_URL),
+    paypalConfigured: PAYPAL_ENABLED,
+    paypalEnv: PAYPAL_ENV,
     products: store.products,
     seoPages: store.seoPages,
     orders: store.orders,
@@ -730,12 +603,9 @@ app.post("/api/owner/seo-pages", requireOwnerPin, (req, res) => {
   const page = {
     id: "seo-" + Date.now(),
     slug: slug.startsWith("/guides/") ? slug : "/guides/" + slug.replace(/^\/+/, ""),
-    title,
-    metaTitle: metaTitle || `${title} | SAM Curated Edit`,
-    metaDesc: metaDesc || intro || title,
-    keyword: keyword || title.toLowerCase(),
-    intro: intro || "",
-    filter: filter || { recipient: "All", category: "All", maxPrice: 999 },
+    title, metaTitle: metaTitle || `${title} | Uncle Sam's Top Holiday List`,
+    metaDesc: metaDesc || intro || title, keyword: keyword || title.toLowerCase(),
+    intro: intro || "", filter: filter || { recipient: "All", category: "All", maxPrice: 999 },
     faqs: Array.isArray(faqs) ? faqs : []
   };
   store.seoPages.unshift(page);
@@ -743,47 +613,15 @@ app.post("/api/owner/seo-pages", requireOwnerPin, (req, res) => {
   res.json({ ok: true, page });
 });
 
-app.post("/api/owner/abandoned/:id/recover", requireOwnerPin, (req, res) => {
-  const ac = store.abandonedCarts.find(x => x.id === req.params.id);
-  if (!ac) return res.status(404).json({ error: "Abandoned cart not found" });
-  ac.recovered = true;
-  ac.step = "Recovered via COMEBACK10";
-  const discount = +(ac.cartValue * 0.10).toFixed(2);
-  const total = +(ac.cartValue - discount).toFixed(2);
-  const totalCost = ac.items.reduce((s, it) => s + it.cost * it.qty, 0);
-  const order = {
-    orderId: "SAM-2026-" + Math.floor(8500 + Math.random() * 1400),
-    date: "Just now (Recovered)",
-    customerName: ac.email.split("@")[0],
-    customerEmail: ac.email,
-    shippingCity: "Verified Checkout",
-    items: ac.items,
-    subtotal: ac.cartValue,
-    discount,
-    giftWrap: false,
-    total,
-    totalCost,
-    netProfit: Math.max(0, +(total - totalCost).toFixed(2)),
-    status: "Queued for Blind-Ship",
-    sourceChannel: "Abandoned Cart Recovery (COMEBACK10)"
-  };
-  store.orders.unshift(order);
-  saveStore(store);
-  res.json({ ok: true, order });
-});
-
 // =============================================================================
-// 5. PROGRAMMATIC SEO ROUTES, ROBOTS.TXT & DYNAMIC SITEMAP.XML
+// 4. PROGRAMMATIC SEO ROUTES, ROBOTS.TXT & SITEMAP.XML
 // =============================================================================
 app.get("/robots.txt", (_req, res) => {
   res.type("text/plain").send(`User-agent: *\nAllow: /\nDisallow: /api/owner/\nSitemap: ${SITE_URL}/sitemap.xml\n`);
 });
 
 app.get("/sitemap.xml", (_req, res) => {
-  const urls = [
-    `${SITE_URL}/`,
-    ...store.seoPages.map(p => `${SITE_URL}${p.slug}`)
-  ];
+  const urls = [`${SITE_URL}/`, ...store.seoPages.map(p => `${SITE_URL}${p.slug}`)];
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map(u => `  <url><loc>${u}</loc><changefreq>daily</changefreq><priority>0.9</priority></url>`).join("\n")}\n</urlset>`;
   res.type("application/xml").send(xml);
 });
@@ -791,62 +629,31 @@ app.get("/sitemap.xml", (_req, res) => {
 function renderStorefrontHtml(seoPage = null) {
   let html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
   const title = seoPage ? seoPage.metaTitle : "Uncle Sam's Top Holiday List — Top 100 Holiday Gifts of 2026";
-  const desc = seoPage ? seoPage.metaDesc : "Shop the Top 100 Holiday Gifts of 2026 for friends, family, adults, kids, and teens. Ships in unmarked gift-ready packaging with complimentary express shipping over $75.";
+  const desc = seoPage ? seoPage.metaDesc : "Have you been naughty or nice? Shop Uncle Sam's Top 100 Holiday Gifts of 2026 for friends, family, adults, kids, and teens.";
   const canonical = seoPage ? `${SITE_URL}${seoPage.slug}` : `${SITE_URL}/`;
   const matched = seoPage ? filterProducts(store.products, seoPage.filter).slice(0, 20) : store.products.slice(0, 20);
-
   const jsonLd = {
-    "@context": "https://schema.org",
-    "@type": "ItemList",
-    name: seoPage ? seoPage.title : "Top 100 Holiday Gifts of 2026",
-    description: desc,
-    url: canonical,
-    numberOfItems: matched.length,
+    "@context": "https://schema.org", "@type": "ItemList",
+    name: seoPage ? seoPage.title : "Uncle Sam's Top 100 Holiday Gifts of 2026",
+    description: desc, url: canonical, numberOfItems: matched.length,
     itemListElement: matched.map((p, idx) => ({
-      "@type": "ListItem",
-      position: idx + 1,
-      item: {
-        "@type": "Product",
-        name: p.name,
-        description: p.tagline,
-        image: `${SITE_URL}/assets/products/p${p.id}.jpg`,
-        offers: {
-          "@type": "Offer",
-          priceCurrency: "USD",
-          price: p.retailPrice.toFixed(2),
-          availability: "https://schema.org/InStock"
-        }
-      }
+      "@type": "ListItem", position: idx + 1,
+      item: { "@type": "Product", name: p.name, description: p.tagline, offers: { "@type": "Offer", priceCurrency: "USD", price: p.retailPrice.toFixed(2), availability: "https://schema.org/InStock" } }
     }))
   };
-
-  const seoHeadBlock = `
-  <title>${title.replace(/</g, "&lt;")}</title>
-  <meta name="description" content="${desc.replace(/"/g, "&quot;")}" />
-  <link rel="canonical" href="${canonical}" />
-  <meta property="og:title" content="${title.replace(/"/g, "&quot;")}" />
-  <meta property="og:description" content="${desc.replace(/"/g, "&quot;")}" />
-  <meta property="og:image" content="${SITE_URL}/assets/hero.jpg" />
-  <meta property="og:type" content="website" />
-  <script type="application/ld+json">${JSON.stringify(jsonLd)}</script>`;
-
-  html = html.replace(/<title>[\s\S]*?<\/title>/, seoHeadBlock);
-  if (seoPage) {
-    html = html.replace("</body>", `<script>window.__INITIAL_SEO_ID__ = ${JSON.stringify(seoPage.id)};</script></body>`);
-  }
+  const seoHead = `\n  <title>${title.replace(/</g, "&lt;")}</title>\n  <meta name="description" content="${desc.replace(/"/g, "&quot;")}" />\n  <link rel="canonical" href="${canonical}" />\n  <script type="application/ld+json">${JSON.stringify(jsonLd)}</script>`;
+  html = html.replace(/<title>[\s\S]*?<\/title>/, seoHead);
+  if (seoPage) html = html.replace("</body>", `<script>window.__INITIAL_SEO_ID__ = ${JSON.stringify(seoPage.id)};</script></body>`);
   return html;
 }
 
 app.get("/guides/:slug", (req, res) => {
-  const targetSlug = `/guides/${req.params.slug}`;
-  const page = store.seoPages.find(p => p.slug === targetSlug);
+  const page = store.seoPages.find(p => p.slug === `/guides/${req.params.slug}`);
   res.type("html").send(renderStorefrontHtml(page || null));
 });
 
-app.get("/", (_req, res) => {
-  res.type("html").send(renderStorefrontHtml(null));
-});
+app.get("/", (_req, res) => { res.type("html").send(renderStorefrontHtml(null)); });
 
 app.listen(PORT, () => {
-  console.log(`SAM Storefront running on http://localhost:${PORT} (Stripe: ${stripe ? "LIVE" : "TEST/DEMO"})`);
+  console.log(`Uncle Sam's Top Holiday List running on http://localhost:${PORT} (PayPal: ${PAYPAL_ENABLED ? PAYPAL_ENV.toUpperCase() : "TEST/DEMO"})`);
 });
